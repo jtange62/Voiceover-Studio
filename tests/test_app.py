@@ -1,0 +1,216 @@
+import io
+import json
+import time
+
+import httpx
+import numpy as np
+import pytest
+import soundfile as sf
+
+from app.script import chunk_text, split_sections
+
+
+def tone(seconds=2.0, rate=24_000, freq=220.0) -> np.ndarray:
+    t = np.arange(int(seconds * rate)) / rate
+    return (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def wav_bytes(seconds=12.0) -> bytes:
+    buf = io.BytesIO()
+    sf.write(buf, tone(seconds), 24_000, format="WAV")
+    return buf.getvalue()
+
+
+def mp3_bytes(seconds=1.0) -> bytes:
+    buf = io.BytesIO()
+    sf.write(buf, tone(seconds, 44_100), 44_100, format="MP3")
+    return buf.getvalue()
+
+
+# ---------- script ----------
+
+def test_sections_skip_headings_and_notes():
+    script = "# Intro\n\nHello there. [B-ROLL: city]\nWelcome back.\n\n[cut]\n\n## Part two\nSecond *bold* idea.\n\nThird."
+    sections = split_sections(script)
+    assert [s["text"] for s in sections] == ["Hello there. Welcome back.", "Second bold idea.", "Third."]
+    assert [s["heading"] for s in sections] == ["Intro", "Part two", "Part two"]
+    assert [s["starts_heading"] for s in sections] == [True, True, False]
+
+
+def test_duplicate_paragraphs_get_distinct_ids():
+    ids = [s["id"] for s in split_sections("Same.\n\nSame.")]
+    assert len(set(ids)) == 2
+
+
+def test_chunks_respect_limit_and_keep_all_words():
+    text = "One short sentence. " * 10 + "A very long sentence, " + "with many clauses, " * 30 + "ends here."
+    chunks = chunk_text(text, 120)
+    assert all(len(c) <= 120 for c in chunks)
+    assert " ".join(chunks).split() == text.split()
+
+
+# ---------- ElevenLabs request shaping (no network) ----------
+
+def test_elevenlabs_creates_voice_then_speaks(tmp_path, monkeypatch):
+    from app.engines.elevenlabs import ElevenLabsEngine
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    (tmp_path / "samples").mkdir()
+    (tmp_path / "samples" / "sample_01.wav").write_bytes(wav_bytes(2))
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert request.headers["xi-api-key"] == "test-key"
+        if request.url.path == "/v1/voices/add":
+            assert b"sample_01.wav" in request.content
+            return httpx.Response(200, json={"voice_id": "v123"})
+        assert request.url.path == "/v1/text-to-speech/v123"
+        return httpx.Response(200, content=mp3_bytes())
+
+    engine = ElevenLabsEngine(transport=httpx.MockTransport(handler))
+    voice = {"name": "N", "samples": ["sample_01.wav"], "consent": {"speaker_name": "S"}, "elevenlabs_voice_id": None}
+    data, rate = engine.synthesize(voice, tmp_path, "Hello.", {"expressiveness": 0.5, "speed": 1.1}, previous_text="Before.")
+
+    assert voice["elevenlabs_voice_id"] == "v123"
+    assert rate == 44_100 and data.size > 30_000
+    body = json.loads(seen[-1].content)
+    assert body["text"] == "Hello." and body["previous_text"] == "Before."
+    assert body["voice_settings"]["speed"] == 1.1
+    assert seen[-1].url.params["output_format"] == "mp3_44100_128"
+
+
+def test_elevenlabs_error_is_readable(tmp_path, monkeypatch):
+    from app.engines.base import EngineError
+    from app.engines.elevenlabs import ElevenLabsEngine
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    handler = lambda r: httpx.Response(401, json={"detail": {"status": "invalid_api_key", "message": "Invalid API key"}})
+    engine = ElevenLabsEngine(transport=httpx.MockTransport(handler))
+    with pytest.raises(EngineError, match="Invalid API key"):
+        engine.synthesize({"elevenlabs_voice_id": "v1"}, tmp_path, "Hi.", {})
+
+
+# ---------- full flow through the API with a fake engine ----------
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import config, jobs, main, store
+    from app.engines import ENGINES
+    from app.engines.base import Engine
+
+    monkeypatch.setattr(config, "VOICES", tmp_path / "voices")
+    monkeypatch.setattr(config, "PROJECTS", tmp_path / "projects")
+    monkeypatch.setattr(store, "VOICES", tmp_path / "voices")
+    monkeypatch.setattr(store, "PROJECTS", tmp_path / "projects")
+
+    class Fake(Engine):
+        id, label, max_chars = "local", "Fake", 40
+
+        def status(self):
+            return {"available": True, "detail": "ok"}
+
+        def synthesize(self, voice, voice_dir, text, settings, previous_text="", next_text=""):
+            if "FAIL" in text:
+                raise RuntimeError("boom")
+            return tone(len(text) / 20), 24_000
+
+    monkeypatch.setitem(ENGINES, "local", Fake())
+    monkeypatch.setattr(jobs, "_started", False)
+    with TestClient(main.app) as c:
+        yield c
+
+
+def wait_idle(client, pid, timeout=10):
+    end = time.time() + timeout
+    while time.time() < end:
+        project = client.get(f"/api/projects/{pid}").json()
+        if not any(s["status"] in ("queued", "generating") for s in project["sections"]):
+            return project
+        time.sleep(0.05)
+    raise AssertionError("generation did not finish")
+
+
+def make_voice(client):
+    r = client.post(
+        "/api/voices",
+        data={"name": "Narrator", "speaker_name": "Pat Example", "consent": "true"},
+        files=[("files", ("a.wav", wav_bytes(), "audio/wav"))],
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_voice_requires_consent(client):
+    r = client.post(
+        "/api/voices",
+        data={"name": "N", "speaker_name": "S", "consent": "false"},
+        files=[("files", ("a.wav", wav_bytes(), "audio/wav"))],
+    )
+    assert r.status_code == 400 and "consent" in r.json()["detail"]
+    assert client.get("/api/voices").json() == []
+
+
+def test_voice_rejects_non_audio(client):
+    r = client.post(
+        "/api/voices",
+        data={"name": "N", "speaker_name": "S", "consent": "true"},
+        files=[("files", ("a.wav", b"not audio", "audio/wav"))],
+    )
+    assert r.status_code == 400
+    assert client.get("/api/voices").json() == []
+
+
+def test_generate_edit_and_export(client, tmp_path):
+    voice = make_voice(client)
+    assert voice["sample_seconds"] > 10 and voice["consent"]["speaker_name"] == "Pat Example"
+
+    pid = client.post("/api/projects", json={"title": "My Video!"}).json()["id"]
+    script = "# Intro\n\nFirst paragraph here. It has two sentences that need chunking.\n\n# Next\n\nSecond paragraph."
+    r = client.put(f"/api/projects/{pid}", json={"script": script, "voice_id": voice["id"], "engine": "local"})
+    assert len(r.json()["sections"]) == 2
+
+    assert client.post(f"/api/projects/{pid}/export").status_code == 400  # nothing narrated yet
+
+    assert client.post(f"/api/projects/{pid}/generate", json={}).json()["queued"] == 2
+    project = wait_idle(client, pid)
+    assert [s["status"] for s in project["sections"]] == ["done", "done"]
+    first = project["sections"][0]
+    assert len(first["chunks"]) == 2 and first["duration"] > 0
+    assert client.get(f"/api/projects/{pid}/sections/{first['id']}/audio").status_code == 200
+
+    # Editing one paragraph keeps the other's audio.
+    r = client.put(f"/api/projects/{pid}", json={"script": script.replace("Second paragraph.", "Changed ending.")})
+    assert [s["status"] for s in r.json()["sections"]] == ["done", "idle"]
+
+    # Changing settings marks finished audio as out of date; generate picks both up.
+    r = client.put(f"/api/projects/{pid}", json={"settings": {"expressiveness": 0.8, "speed": 1.0}})
+    assert r.json()["sections"][0]["stale"] is True
+    assert client.post(f"/api/projects/{pid}/generate", json={}).json()["queued"] == 2
+    project = wait_idle(client, pid)
+    assert not any(s["stale"] for s in project["sections"])
+
+    result = client.post(f"/api/projects/{pid}/export").json()
+    assert result["files"] == ["my-video.wav", "my-video.mp3", "my-video.srt"]
+    data, rate = sf.read(tmp_path / "projects" / pid / "exports" / "my-video.wav")
+    assert rate == 48_000 and abs(len(data) / rate - result["duration"]) < 0.1
+    srt = client.get(f"/api/projects/{pid}/exports/my-video.srt").text
+    assert "First paragraph here." in srt and "Changed ending." in srt and srt.count("-->") == 3
+    assert client.get(f"/api/projects/{pid}/exports/my-video.mp3").status_code == 200
+
+
+def test_failed_paragraph_reports_error(client):
+    voice = make_voice(client)
+    pid = client.post("/api/projects", json={"title": "T"}).json()["id"]
+    client.put(f"/api/projects/{pid}", json={"script": "This will FAIL.", "voice_id": voice["id"], "engine": "local"})
+    client.post(f"/api/projects/{pid}/generate", json={})
+    section = wait_idle(client, pid)["sections"][0]
+    assert section["status"] == "error" and "boom" in section["error"]
+
+
+def test_generate_needs_a_voice(client):
+    pid = client.post("/api/projects", json={"title": "T"}).json()["id"]
+    client.put(f"/api/projects/{pid}", json={"script": "Hello."})
+    assert client.post(f"/api/projects/{pid}/generate", json={}).status_code == 400
