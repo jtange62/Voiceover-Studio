@@ -1,7 +1,7 @@
 # Voiceover Studio
 
 Clone a consenting speaker's voice from a few minutes of recordings, then narrate YouTube explainer
-scripts in that voice. Runs on your PC and opens in the browser.
+scripts in that voice. Runs on your PC, in the browser or as a Windows desktop app.
 
 ## Start
 
@@ -12,6 +12,23 @@ uv run --extra local uvicorn app.main:app --port 8321
 ```
 
 Then open http://localhost:8321.
+
+## Desktop app (Windows)
+
+Run `build.bat` to package the app as a normal Windows program with its own window:
+
+```
+dist\Voiceover Studio\Voiceover Studio.exe
+```
+
+- It is a folder, not a single file, and it is large (several GB) because it carries the PyTorch
+  runtime for the local engine. Keep the folder together; make a shortcut to the `.exe` if you like.
+- Voices, projects, exports and the log live in `Documents\Voiceover Studio`, separate from the
+  `data/` folder the browser version uses.
+- For ElevenLabs, put a `.env` file (see `.env.example`) in `Documents\Voiceover Studio`.
+- The speech model itself is not inside the folder: it downloads on first use, as in the browser version.
+
+To run the same window from source without building: `uv run --extra local --extra desktop python -m app.desktop`.
 
 ## Workflow
 

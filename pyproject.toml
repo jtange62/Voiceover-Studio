@@ -18,6 +18,8 @@ dependencies = [
 # Local, offline engine (Chatterbox). Large download: PyTorch plus ~2 GB of model weights on first use.
 # setuptools is pinned because Chatterbox's watermarker imports pkg_resources, removed in newer releases.
 local = ["chatterbox-tts>=0.1.7", "setuptools<81", "torch==2.6.0", "torchaudio==2.6.0"]
+# Native window for the desktop app.
+desktop = ["pywebview>=5.3"]
 
 # PyTorch's Intel GPU ("xpu") build, so the local engine can run on an Arc card. It still runs on
 # CPU where there is no Intel GPU. For an NVIDIA card, point this index at .../whl/cu124 instead.
@@ -31,7 +33,7 @@ torch = [{ index = "pytorch-xpu", marker = "sys_platform == 'win32'" }]
 torchaudio = [{ index = "pytorch-xpu", marker = "sys_platform == 'win32'" }]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pyinstaller>=6.11"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
