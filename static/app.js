@@ -341,10 +341,8 @@ function renderProject() {
   $("expr-val").textContent = Number(p.settings.expressiveness).toFixed(2);
   $("speed").value = p.settings.speed;
   $("speed-val").textContent = `${Number(p.settings.speed).toFixed(2)}×`;
-  const cloud = p.engine === "elevenlabs";
-  $("speed").disabled = !cloud;
-  $("speed-label").classList.toggle("off", !cloud);
-  $("speed-label").title = cloud ? "" : "Speed applies to the ElevenLabs engine only.";
+  $("speed-label").title = p.engine === "elevenlabs" ? ""
+    : "Local engine: pace is adjusted after generation. Sounds most natural between 0.85× and 1.10×.";
 
   renderSections();
 

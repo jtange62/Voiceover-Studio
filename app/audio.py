@@ -37,6 +37,29 @@ def resample(data: np.ndarray, rate: int, target: int) -> np.ndarray:
     return soxr.resample(data, rate, target).astype(np.float32)
 
 
+def stretch(data: np.ndarray, rate: int, speed: float) -> np.ndarray:
+    """Change speaking pace without changing pitch (WSOLA). speed < 1 is slower."""
+    if abs(speed - 1.0) < 0.01 or data.size < rate // 10:
+        return data
+    n = int(rate * 0.04) // 2 * 2  # 40 ms window, 50% overlap
+    hop_out = n // 2
+    hop_in = hop_out * speed
+    tol = int(rate * 0.01)  # how far a window may slide to line up with the previous one
+    window = np.hanning(n + 1)[:n].astype(np.float32)
+    frames = int(np.ceil(data.size / hop_in))
+    padded = np.concatenate([np.zeros(tol, np.float32), data, np.zeros(3 * n + 2 * tol + int(hop_in), np.float32)])
+    out = np.zeros(frames * hop_out + n, dtype=np.float32)
+    shift = 0
+    for i in range(frames):
+        pos = int(round(i * hop_in)) + tol + shift
+        out[i * hop_out : i * hop_out + n] += window * padded[pos : pos + n]
+        # Pick the next window where it best continues what this one would have played next.
+        follow = padded[pos + hop_out : pos + hop_out + n]
+        nxt = int(round((i + 1) * hop_in))
+        shift = int(np.argmax(np.correlate(padded[nxt : nxt + n + 2 * tol], follow, "valid"))) - tol
+    return out[: int(round(data.size / speed))]
+
+
 def silence(seconds: float, rate: int) -> np.ndarray:
     return np.zeros(int(round(seconds * rate)), dtype=np.float32)
 

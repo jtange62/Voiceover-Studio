@@ -11,6 +11,7 @@ import threading
 
 import numpy as np
 
+from ..audio import stretch
 from ..config import env
 from .base import Engine, EngineError
 
@@ -104,4 +105,7 @@ class LocalEngine(Engine):
                 wav = model.generate(text, temperature=0.6 + 0.4 * expressiveness)
             else:
                 wav = model.generate(text, exaggeration=0.25 + 0.5 * expressiveness, cfg_weight=0.5)
-        return wav.squeeze().detach().cpu().numpy().astype(np.float32), int(model.sr)
+        data = wav.squeeze().detach().cpu().numpy().astype(np.float32)
+        # Chatterbox has no pace control, so speed is applied to the finished audio.
+        speed = min(1.2, max(0.7, float(settings.get("speed", 1.0))))
+        return stretch(data, int(model.sr), speed), int(model.sr)

@@ -214,3 +214,20 @@ def test_generate_needs_a_voice(client):
     pid = client.post("/api/projects", json={"title": "T"}).json()["id"]
     client.put(f"/api/projects/{pid}", json={"script": "Hello."})
     assert client.post(f"/api/projects/{pid}/generate", json={}).status_code == 400
+
+
+def test_stretch_changes_length_not_pitch():
+    import numpy as np
+
+    from app import audio
+
+    rate = 24_000
+    tone = np.sin(2 * np.pi * 220 * np.arange(rate * 2) / rate).astype(np.float32)
+    for speed in (0.8, 1.2):
+        out = audio.stretch(tone, rate, speed)
+        assert abs(out.size - tone.size / speed) <= 1
+        middle = out[rate // 4 : -rate // 4]
+        spectrum = np.abs(np.fft.rfft(middle))
+        assert abs(np.argmax(spectrum) * rate / middle.size - 220) < 3
+        assert 0.9 < np.max(np.abs(middle)) < 1.1
+    assert audio.stretch(tone, rate, 1.0) is tone
