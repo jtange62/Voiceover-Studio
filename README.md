@@ -113,3 +113,8 @@ uv run --extra local pytest
 - `app/jobs.py` - background narration queue
 - `app/export.py` - stitching, loudness peak, captions
 - `static/` - the UI (plain HTML/JS, no build step)
+
+## License
+
+[MIT](LICENSE). The libraries and models the app downloads (PyTorch, Chatterbox and others) carry
+their own licenses.
