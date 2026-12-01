@@ -21,12 +21,17 @@ Run `build.bat` to package the app as a normal Windows program with its own wind
 dist\Voiceover Studio\Voiceover Studio.exe
 ```
 
-- It is a folder, not a single file, and it is large (several GB) because it carries the PyTorch
-  runtime for the local engine. Keep the folder together; make a shortcut to the `.exe` if you like.
+- It is a folder, not a single file, of about 130 MB. Keep the folder together; make a shortcut to
+  the `.exe` if you like.
+- The ElevenLabs engine works straight away. The local engine (PyTorch, several GB) is not inside:
+  **Install offline engine** at the top of the window downloads it into
+  `%LOCALAPPDATA%\Voiceover Studio\local-engine`, picking the PyTorch build for the PC's graphics
+  card (NVIDIA, Intel Arc, or CPU; set `LOCAL_TORCH=cuda|xpu|cpu` in `.env` to override). Delete
+  that folder to remove it. The speech model itself still downloads on first use.
 - Voices, projects, exports and the log live in `Documents\Voiceover Studio`, separate from the
   `data/` folder the browser version uses.
 - For ElevenLabs, put a `.env` file (see `.env.example`) in `Documents\Voiceover Studio`.
-- The speech model itself is not inside the folder: it downloads on first use, as in the browser version.
+- `build.bat full` builds the old all-in-one folder (several GB) with the local engine inside.
 
 To run the same window from source without building: `uv run --extra local --extra desktop python -m app.desktop`.
 
@@ -85,6 +90,10 @@ uv run --extra local pytest
 ```
 
 - `app/engines/` - one class per engine; add another by subclassing `Engine` and registering it in `__init__.py`
+- `app/engines/local_worker.py` - the Chatterbox model; imported in-process when it is installed
+  next to the app, otherwise run as a worker by the offline engine add-on's Python
+- `app/addon.py` - installs that add-on with the bundled `uv`; `app/local-constraints.txt` holds its
+  pinned versions and is regenerated from `uv.lock` by `build.bat`
 - `app/script.py` - script splitting and chunking
 - `app/jobs.py` - background narration queue
 - `app/export.py` - stitching, loudness peak, captions

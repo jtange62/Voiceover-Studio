@@ -78,15 +78,56 @@ async function toWav(blob) {
 
 // ---------- engines ----------
 
+// The offline engine is a separate multi-GB download; this is its install control.
+function addonControl() {
+  const addon = state.engines.find((e) => e.id === "local")?.addon;
+  if (!addon || addon.state === "ready") return [];
+  if (addon.state === "installing") {
+    return [h("span", { class: "muted", title: addon.detail || "" },
+      `Installing offline engine: ${addon.step} · ${fmtTime(addon.seconds)}`)];
+  }
+  if (addon.state === "absent" && !addon.can_install) return [];
+  return [
+    addon.state === "error" && h("span", { class: "error", title: addon.error }, "Offline engine install failed."),
+    h("button", { class: "small", onclick: installAddon }, addon.state === "error" ? "Try again" : "Install offline engine"),
+  ];
+}
+
+async function installAddon() {
+  const ok = confirm(
+    "Install the offline engine?\n\nIt downloads several GB (PyTorch and the voice model) and needs about 10 GB of free disk space. " +
+    "This can take a while; you can keep using the app meanwhile."
+  );
+  if (!ok) return;
+  try {
+    await api("/engines/local/install", { method: "POST" });
+  } catch (e) {
+    alert(e.message);
+  }
+  await refreshEngines();
+}
+
+let enginesTimer = null;
+async function refreshEngines() {
+  clearTimeout(enginesTimer);
+  state.engines = (await api("/status")).engines;
+  renderEngines();
+  const installing = state.engines.some((e) => e.addon?.state === "installing");
+  if (installing) enginesTimer = setTimeout(refreshEngines, 2000);
+}
+
 function renderEngines() {
   $("engines").replaceChildren(
+    ...addonControl(),
     ...state.engines.map((e) =>
       h("span", { class: `pill ${e.available ? "on" : ""}`, title: e.detail }, e.label)
     )
   );
+  const chosen = $("engine").value;
   $("engine").replaceChildren(
     ...state.engines.map((e) => h("option", { value: e.id }, e.available ? e.label : `${e.label} (not set up)`))
   );
+  if (chosen) $("engine").value = chosen;
 }
 
 // ---------- voices ----------
@@ -541,8 +582,7 @@ $("cancel").onclick = async () => {
 $("export").onclick = exportProject;
 
 (async function init() {
-  state.engines = (await api("/status")).engines;
-  renderEngines();
+  await refreshEngines();
   await Promise.all([loadVoices(), loadProjects()]);
   const last = localStorage.getItem("project");
   if (last && state.projects.some((p) => p.id === last)) await openProject(last);
