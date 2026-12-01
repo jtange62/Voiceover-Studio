@@ -59,6 +59,11 @@ Neither engine trains a model in the classic sense: both condition a pretrained 
 ("instant" cloning). On ElevenLabs the clone is created the first time you generate with a voice and
 is deleted from your account when you delete the voice here.
 
+**From ElevenLabs** (next to New voice) lists the voices already in your ElevenLabs account: their
+premade voices, ones you added from the Voice Library and ones you cloned on their site. Adding one
+links it rather than copying it, so it works with the ElevenLabs engine only, and removing it here
+leaves it in your account.
+
 The local engine uses Chatterbox's Turbo model and picks an NVIDIA or Intel Arc GPU automatically,
 falling back to CPU. The first paragraph after starting the app takes about 30 seconds longer while
 the model loads. Turbo is English-only and has no emotion control, so the Expressiveness slider only

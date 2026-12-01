@@ -73,6 +73,8 @@ def _narrate(project_id: str, section_id: str) -> None:
             voice = store.get_voice(project["voice_id"])
         except store.NotFound as e:
             raise EngineError("The voice for this project no longer exists.") from e
+        if voice.get("linked") and project["engine"] != "elevenlabs":
+            raise EngineError("This is an ElevenLabs voice, so it only works with the ElevenLabs engine.")
 
     chunks = chunk_text(text, engine.max_chars)
     pieces, rate = [], 0

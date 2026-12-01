@@ -17,7 +17,21 @@
       <section>
         <div class="section-head">
           <h2>Voices</h2>
-          <button id="new-voice-toggle" class="small">New voice</button>
+          <div class="row">
+            <button id="library-toggle" class="small" title="Use a voice that is already in your ElevenLabs account">From ElevenLabs</button>
+            <button id="new-voice-toggle" class="small">New voice</button>
+          </div>
+        </div>
+
+        <div id="library" class="card" hidden>
+          <input id="library-filter" type="search" placeholder="Filter by name, accent, type…" aria-label="Filter ElevenLabs voices">
+          <p id="library-state" class="hint"></p>
+          <ul id="library-list" class="list"></ul>
+          <p id="library-error" class="error"></p>
+          <p class="hint">These are the voices in your ElevenLabs account. To use one from their Voice Library, add it to your account on elevenlabs.io first.</p>
+          <div class="row">
+            <button type="button" id="library-close" class="small">Close</button>
+          </div>
         </div>
 
         <form id="voice-form" class="card" hidden>

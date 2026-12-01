@@ -91,34 +91,115 @@ function renderEngines() {
 
 // ---------- voices ----------
 
+// One clip at a time: starting a preview stops the one before it.
+let player = null;
+function play(url) {
+  if (player) player.pause();
+  player = new Audio(url);
+  player.play().catch(() => {});
+}
+
+const linkedMeta = (v) => ["ElevenLabs voice", v.category, v.traits].filter(Boolean).join(" · ");
+
 function renderVoices() {
-  const items = state.voices.map((v) =>
-    h("li", {},
+  const items = state.voices.map((v) => {
+    const sample = v.linked ? v.preview_url : `/api/voices/${v.id}/samples/${v.samples[0]}`;
+    return h("li", {},
       h("div", { class: "grow" },
         h("div", { class: "name" }, v.name),
-        h("div", { class: "meta" }, `${v.consent.speaker_name} · ${fmtTime(v.sample_seconds)} of samples`)
+        h("div", { class: "meta" },
+          v.linked ? linkedMeta(v) : `${v.consent.speaker_name} · ${fmtTime(v.sample_seconds)} of samples`)
       ),
-      h("button", {
-        class: "small", title: "Play first sample",
-        onclick: () => new Audio(`/api/voices/${v.id}/samples/${v.samples[0]}`).play(),
+      sample && h("button", {
+        class: "small", title: v.linked ? "Play ElevenLabs preview" : "Play first sample",
+        onclick: () => play(sample),
       }, "Play"),
-      h("button", { class: "small danger", onclick: () => deleteVoice(v) }, "Delete")
-    )
-  );
+      h("button", { class: "small danger", onclick: () => deleteVoice(v) }, v.linked ? "Remove" : "Delete")
+    );
+  });
   $("voices").replaceChildren(...(items.length ? items : [h("li", { class: "none" }, "No voices yet.")]));
 
   const select = $("voice");
   select.replaceChildren(
     h("option", { value: "" }, "Choose a voice…"),
-    ...state.voices.map((v) => h("option", { value: v.id }, v.name))
+    ...state.voices.map((v) => h("option", { value: v.id }, v.linked ? `${v.name} (ElevenLabs)` : v.name))
   );
   if (state.project) select.value = state.project.voice_id || "";
 }
 
 async function deleteVoice(v) {
-  if (!confirm(`Delete the voice "${v.name}" and its samples? This also removes its ElevenLabs clone, if one was made.`)) return;
+  const question = v.linked
+    ? `Remove "${v.name}" from this app? It stays in your ElevenLabs account.`
+    : `Delete the voice "${v.name}" and its samples? This also removes its ElevenLabs clone, if one was made.`;
+  if (!confirm(question)) return;
   await api(`/voices/${v.id}`, { method: "DELETE" });
   await loadVoices();
+  if (!$("library").hidden) await loadLibrary();
+}
+
+// ---------- ElevenLabs account voices ----------
+
+let library = [];
+
+function renderLibrary() {
+  const words = $("library-filter").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = library.filter((v) => {
+    const text = `${v.name} ${v.category} ${v.traits}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+  $("library-state").textContent = library.length
+    ? `${shown.length} of ${library.length} voices`
+    : "";
+  $("library-list").replaceChildren(
+    ...shown.map((v) =>
+      h("li", {},
+        h("div", { class: "grow" },
+          h("div", { class: "name", title: v.name }, v.name),
+          h("div", { class: "meta" }, [v.category, v.traits].filter(Boolean).join(" · "))
+        ),
+        v.preview_url && h("button", { class: "small", type: "button", onclick: () => play(v.preview_url) }, "Play"),
+        h("button", {
+          class: "small", type: "button", disabled: !!v.linked_as,
+          onclick: (e) => linkVoice(v, e.target),
+        }, v.linked_as ? "Added" : "Add")
+      )
+    )
+  );
+}
+
+async function loadLibrary() {
+  $("library-error").textContent = "";
+  $("library-state").textContent = library.length ? $("library-state").textContent : "Loading your ElevenLabs voices…";
+  try {
+    library = await api("/elevenlabs/voices");
+    if (!library.length) $("library-error").textContent = "Your ElevenLabs account has no voices.";
+  } catch (e) {
+    library = [];
+    $("library-error").textContent = e.message;
+  }
+  renderLibrary();
+}
+
+async function linkVoice(v, button) {
+  button.disabled = true;
+  $("library-error").textContent = "";
+  try {
+    const voice = await api("/voices/link", { method: "POST", json: { voice_id: v.voice_id } });
+    v.linked_as = voice.id;
+    await loadVoices();
+    if (state.project && !state.project.voice_id) await pickVoice(voice.id);
+  } catch (e) {
+    $("library-error").textContent = e.message;
+  }
+  renderLibrary();
+}
+
+// A linked voice only works with ElevenLabs, so choosing one switches the engine with it.
+function pickVoice(id) {
+  const voice = state.voices.find((v) => v.id === id);
+  const changes = { voice_id: id };
+  if (voice?.linked && state.project.engine !== "elevenlabs") changes.engine = "elevenlabs";
+  return saveProject(changes);
 }
 
 async function loadVoices() {
@@ -406,6 +487,12 @@ async function exportProject() {
 // ---------- wiring ----------
 
 $("new-voice-toggle").onclick = () => { $("voice-form").hidden = !$("voice-form").hidden; };
+$("library-toggle").onclick = () => {
+  $("library").hidden = !$("library").hidden;
+  if (!$("library").hidden) loadLibrary();
+};
+$("library-close").onclick = () => { $("library").hidden = true; if (player) player.pause(); };
+$("library-filter").oninput = renderLibrary;
 $("voice-cancel").onclick = resetVoiceForm;
 $("voice-form").onsubmit = submitVoice;
 $("record").onclick = toggleRecording;
@@ -436,7 +523,7 @@ $("title").onchange = async (e) => {
   await saveProject({ title: e.target.value });
   await loadProjects();
 };
-$("voice").onchange = (e) => saveProject({ voice_id: e.target.value });
+$("voice").onchange = (e) => pickVoice(e.target.value);
 $("engine").onchange = (e) => saveProject({ engine: e.target.value });
 const saveSettings = () =>
   saveProject({ settings: { expressiveness: Number($("expressiveness").value), speed: Number($("speed").value) } });

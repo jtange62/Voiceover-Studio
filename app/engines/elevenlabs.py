@@ -45,6 +45,28 @@ class ElevenLabsEngine(Engine):
             return {"available": True, "detail": "API key found."}
         return {"available": False, "detail": "Add ELEVENLABS_API_KEY to the .env file and restart."}
 
+    def list_voices(self) -> list[dict]:
+        """Voices already in the ElevenLabs account: premade, library and ones cloned on their site."""
+        try:
+            with self._client() as client:
+                r = client.get("/voices")
+        except httpx.HTTPError as e:
+            raise EngineError(f"Could not reach ElevenLabs: {e}") from e
+        if r.status_code >= 400:
+            raise EngineError(f"ElevenLabs error ({r.status_code}): {_detail(r)}")
+        voices = []
+        for v in r.json().get("voices", []):
+            labels = v.get("labels") or {}
+            traits = [labels[k].replace("_", " ") for k in ("gender", "age", "accent", "use_case") if labels.get(k)]
+            voices.append({
+                "voice_id": v["voice_id"],
+                "name": v.get("name") or v["voice_id"],
+                "category": v.get("category") or "",
+                "traits": ", ".join(traits),
+                "preview_url": v.get("preview_url") or "",
+            })
+        return sorted(voices, key=lambda v: v["name"].lower())
+
     def _create_voice(self, client: httpx.Client, voice: dict, voice_dir: Path) -> str:
         samples = [voice_dir / "samples" / name for name in voice["samples"]]
         if not samples:
@@ -84,6 +106,10 @@ class ElevenLabsEngine(Engine):
                     params={"output_format": "mp3_44100_128"},
                     json=body,
                 )
+                if r.status_code == 404 and voice.get("linked"):
+                    raise EngineError(
+                        "This ElevenLabs voice is no longer in your account. Add it again on elevenlabs.io or pick another voice."
+                    )
                 # The cloned voice was removed on their side: recreate it once.
                 if r.status_code == 404 and attempt == 0:
                     voice["elevenlabs_voice_id"] = None
@@ -96,7 +122,8 @@ class ElevenLabsEngine(Engine):
 
     def forget_voice(self, voice: dict) -> None:
         voice_id = voice.get("elevenlabs_voice_id")
-        if not voice_id or not env("ELEVENLABS_API_KEY"):
+        # A linked voice belongs to the ElevenLabs account, not to this app: never delete it there.
+        if voice.get("linked") or not voice_id or not env("ELEVENLABS_API_KEY"):
             return
         try:
             with self._client() as client:

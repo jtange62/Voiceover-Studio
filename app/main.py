@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field
 from . import export as exporter
 from . import jobs, store
 from .config import STATIC
-from .engines import ENGINES
+from .engines import ENGINES, EngineError
 
+LINKED_VOICE_ENGINE = "This is an ElevenLabs voice, so it only works with the ElevenLabs engine. Switch the engine or pick another voice."
 MAX_SAMPLE_BYTES = 200 * 1024 * 1024
 _SAFE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -81,12 +82,45 @@ async def create_voice(
     return voice
 
 
+def _elevenlabs_voices() -> list[dict]:
+    try:
+        return ENGINES["elevenlabs"].list_voices()
+    except EngineError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/elevenlabs/voices")
+def elevenlabs_voices():
+    """Voices in the ElevenLabs account, each marked with the local voice that already links to it."""
+    linked = {v["elevenlabs_voice_id"]: v["id"] for v in store.list_voices() if v.get("linked")}
+    return [{**v, "linked_as": linked.get(v["voice_id"])} for v in _elevenlabs_voices()]
+
+
+class LinkVoice(BaseModel):
+    voice_id: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/voices/link")
+def link_voice(body: LinkVoice):
+    # Name and preview come from ElevenLabs, not the browser, and this confirms the voice is in the account.
+    cloud = next((v for v in _elevenlabs_voices() if v["voice_id"] == body.voice_id), None)
+    if cloud is None:
+        raise HTTPException(404, "That voice is not in your ElevenLabs account.")
+    with store.LOCK:
+        for voice in store.list_voices():
+            if voice.get("linked") and voice["elevenlabs_voice_id"] == body.voice_id:
+                return voice
+        return store.link_voice(cloud)
+
+
 @app.post("/api/voices/{voice_id}/samples")
 async def add_samples(voice_id: str, files: list[UploadFile] = File(...)):
     try:
         voice = store.get_voice(voice_id)
     except store.NotFound:
         raise _404("Voice")
+    if voice.get("linked"):
+        raise HTTPException(400, "This is an ElevenLabs voice. It does not use samples.")
     await _store_samples(voice, files)
     return voice
 
@@ -192,6 +226,12 @@ def generate(project_id: str, body: GenerateRequest):
         if not project["voice_id"]:
             raise HTTPException(400, "Pick a voice for this project first.")
         engine = ENGINES[project["engine"]]
+        try:
+            voice = store.get_voice(project["voice_id"])
+        except store.NotFound:
+            raise HTTPException(400, "The voice for this project no longer exists. Pick another one.")
+        if voice.get("linked") and engine.id != "elevenlabs":
+            raise HTTPException(400, LINKED_VOICE_ENGINE)
         state = engine.status()
         if not state["available"]:
             raise HTTPException(400, f"{engine.label} is not ready. {state['detail']}")
