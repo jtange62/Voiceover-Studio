@@ -216,6 +216,76 @@ def test_generate_needs_a_voice(client):
     assert client.post(f"/api/projects/{pid}/generate", json={}).status_code == 400
 
 
+# ---------- voices that already exist in the ElevenLabs account ----------
+
+@pytest.fixture
+def cloud(client, monkeypatch):
+    """A fake ElevenLabs account with two voices; records every request the app makes."""
+    from app.engines import ENGINES
+    from app.engines.elevenlabs import ElevenLabsEngine
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "GET" and request.url.path == "/v1/voices":
+            return httpx.Response(200, json={"voices": [
+                {"voice_id": "zed9", "name": "Zed", "category": "cloned", "preview_url": ""},
+                {"voice_id": "ada1", "name": "Ada", "category": "premade", "preview_url": "https://example.test/ada.mp3",
+                 "labels": {"gender": "female", "accent": "british"}},
+            ]})
+        if request.url.path == "/v1/text-to-speech/ada1":
+            return httpx.Response(200, content=mp3_bytes())
+        return httpx.Response(404, json={"detail": {"message": "voice_not_found"}})
+
+    monkeypatch.setitem(ENGINES, "elevenlabs", ElevenLabsEngine(transport=httpx.MockTransport(handler)))
+    return seen
+
+
+def test_link_account_voice_and_narrate(client, cloud):
+    listed = client.get("/api/elevenlabs/voices").json()
+    assert [v["name"] for v in listed] == ["Ada", "Zed"]
+    assert listed[0]["traits"] == "female, british" and listed[0]["linked_as"] is None
+
+    voice = client.post("/api/voices/link", json={"voice_id": "ada1"}).json()
+    assert voice["linked"] is True and voice["name"] == "Ada" and voice["elevenlabs_voice_id"] == "ada1"
+    assert client.post("/api/voices/link", json={"voice_id": "ada1"}).json()["id"] == voice["id"]  # no duplicate
+    assert len(client.get("/api/voices").json()) == 1
+    assert client.get("/api/elevenlabs/voices").json()[0]["linked_as"] == voice["id"]
+
+    assert client.post("/api/voices/link", json={"voice_id": "nope"}).status_code == 404
+    r = client.post(f"/api/voices/{voice['id']}/samples", files=[("files", ("a.wav", wav_bytes(), "audio/wav"))])
+    assert r.status_code == 400
+
+    pid = client.post("/api/projects", json={"title": "T"}).json()["id"]
+    client.put(f"/api/projects/{pid}", json={"script": "Hello there.", "voice_id": voice["id"], "engine": "local"})
+    r = client.post(f"/api/projects/{pid}/generate", json={})
+    assert r.status_code == 400 and "ElevenLabs engine" in r.json()["detail"]
+
+    client.put(f"/api/projects/{pid}", json={"engine": "elevenlabs"})
+    assert client.post(f"/api/projects/{pid}/generate", json={}).json()["queued"] == 1
+    assert wait_idle(client, pid)["sections"][0]["status"] == "done"
+    assert not any(r.url.path == "/v1/voices/add" for r in cloud)  # used as is, never re-cloned
+
+
+def test_removing_linked_voice_keeps_it_on_elevenlabs(client, cloud):
+    voice = client.post("/api/voices/link", json={"voice_id": "ada1"}).json()
+    assert client.delete(f"/api/voices/{voice['id']}").status_code == 200
+    assert client.get("/api/voices").json() == []
+    assert not any(r.method == "DELETE" for r in cloud)
+
+
+def test_linked_voice_missing_from_account_is_readable(client, cloud):
+    voice = client.post("/api/voices/link", json={"voice_id": "zed9"}).json()
+    pid = client.post("/api/projects", json={"title": "T"}).json()["id"]
+    client.put(f"/api/projects/{pid}", json={"script": "Hello.", "voice_id": voice["id"]})
+    client.post(f"/api/projects/{pid}/generate", json={})
+    section = wait_idle(client, pid)["sections"][0]
+    assert section["status"] == "error" and "no longer in your account" in section["error"]
+    assert client.get("/api/voices").json()[0]["elevenlabs_voice_id"] == "zed9"
+
+
 def test_stretch_changes_length_not_pitch():
     import numpy as np
 

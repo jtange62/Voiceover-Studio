@@ -81,6 +81,25 @@ def create_voice(name: str, speaker_name: str) -> dict:
     return voice
 
 
+def link_voice(cloud: dict) -> dict:
+    """A voice that already exists in the ElevenLabs account. It has no samples of its own."""
+    voice = {
+        "id": uuid.uuid4().hex[:10],
+        "name": cloud["name"],
+        "created": _now(),
+        "linked": True,
+        "category": cloud.get("category", ""),
+        "traits": cloud.get("traits", ""),
+        "preview_url": cloud.get("preview_url", ""),
+        "consent": None,
+        "samples": [],
+        "sample_seconds": 0.0,
+        "elevenlabs_voice_id": cloud["voice_id"],
+    }
+    save_voice(voice)
+    return voice
+
+
 def add_sample(voice: dict, raw: bytes) -> None:
     """Validate an uploaded clip, store it as mono WAV and rebuild the reference clip."""
     try:
