@@ -130,6 +130,59 @@ function renderEngines() {
   if (chosen) $("engine").value = chosen;
 }
 
+// ---------- settings ----------
+
+function renderKeyState(settings) {
+  const el = settings.elevenlabs;
+  $("key-state").textContent = el.has_key
+    ? `A key is saved${el.hint ? ` (ending in ${el.hint})` : ""}. Paste a new one to replace it.`
+    : "No key saved yet. The ElevenLabs engine and voice picker need one.";
+  $("key-remove").hidden = !el.has_key;
+  $("key-file").textContent = settings.file;
+}
+
+async function openSettings() {
+  $("key-input").value = "";
+  $("key-error").textContent = "";
+  $("key-note").textContent = "";
+  $("settings").showModal();
+  try {
+    renderKeyState(await api("/settings"));
+  } catch (e) {
+    $("key-error").textContent = e.message;
+  }
+}
+
+async function changeKey(request) {
+  $("key-error").textContent = "";
+  $("key-note").textContent = "";
+  $("key-save").disabled = true;
+  try {
+    const settings = await request();
+    $("key-input").value = "";
+    $("key-note").textContent = settings.note || "";
+    renderKeyState(settings);
+    await refreshEngines();
+    if (!$("library").hidden) await loadLibrary();
+  } catch (e) {
+    $("key-error").textContent = e.message;
+  } finally {
+    $("key-save").disabled = false;
+  }
+}
+
+function saveKey(event) {
+  event.preventDefault();
+  const key = $("key-input").value.trim();
+  if (!key) { $("key-error").textContent = "Paste a key first."; return; }
+  changeKey(() => api("/settings/elevenlabs-key", { method: "PUT", json: { key } }));
+}
+
+function removeKey() {
+  if (!confirm("Remove the saved ElevenLabs key from this PC?")) return;
+  changeKey(() => api("/settings/elevenlabs-key", { method: "DELETE" }));
+}
+
 // ---------- voices ----------
 
 // One clip at a time: starting a preview stops the one before it.
@@ -528,6 +581,10 @@ async function exportProject() {
 // ---------- wiring ----------
 
 $("new-voice-toggle").onclick = () => { $("voice-form").hidden = !$("voice-form").hidden; };
+$("settings-open").onclick = openSettings;
+$("settings-close").onclick = () => $("settings").close();
+$("key-form").onsubmit = saveKey;
+$("key-remove").onclick = removeKey;
 $("library-toggle").onclick = () => {
   $("library").hidden = !$("library").hidden;
   if (!$("library").hidden) loadLibrary();

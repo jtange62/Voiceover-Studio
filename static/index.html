@@ -9,8 +9,29 @@
 <body>
   <header class="topbar">
     <h1>Voiceover Studio</h1>
-    <div id="engines" class="engines"></div>
+    <div class="engines">
+      <div id="engines" class="engines"></div>
+      <button id="settings-open" class="small">Settings</button>
+    </div>
   </header>
+
+  <dialog id="settings" class="card">
+    <form id="key-form" method="dialog">
+      <h2>ElevenLabs</h2>
+      <p id="key-state" class="muted"></p>
+      <label>API key
+        <input id="key-input" type="password" autocomplete="off" spellcheck="false" maxlength="300" placeholder="Paste your ElevenLabs API key">
+      </label>
+      <p class="hint">Create a key at elevenlabs.io under Developers → API keys. It is checked with ElevenLabs, then saved on this PC only, in <code id="key-file">.env</code>.</p>
+      <p id="key-note" class="hint"></p>
+      <p id="key-error" class="error"></p>
+      <div class="row">
+        <button type="submit" id="key-save" class="primary">Save key</button>
+        <button type="button" id="key-remove" class="small danger" hidden>Remove key</button>
+        <button type="button" id="settings-close" class="small">Close</button>
+      </div>
+    </form>
+  </dialog>
 
   <div class="layout">
     <aside class="sidebar">

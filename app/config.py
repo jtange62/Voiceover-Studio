@@ -30,5 +30,23 @@ STATIC = ROOT / "static"
 EXPORT_RATE = 48_000  # standard for video timelines
 
 
+ENV_FILE = HOME / ".env"  # where settings changed from inside the app are kept
+
+
 def env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
+
+
+def save_env(name: str, value: str) -> None:
+    """Set (or with an empty value, remove) a setting now and for future runs."""
+    from dotenv import set_key, unset_key
+
+    if value:
+        ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ENV_FILE.touch(exist_ok=True)
+        set_key(str(ENV_FILE), name, value, quote_mode="never")
+        os.environ[name] = value
+    else:
+        if ENV_FILE.is_file():
+            unset_key(str(ENV_FILE), name, quote_mode="never")
+        os.environ.pop(name, None)

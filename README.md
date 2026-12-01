@@ -30,7 +30,8 @@ dist\Voiceover Studio\Voiceover Studio.exe
   that folder to remove it. The speech model itself still downloads on first use.
 - Voices, projects, exports and the log live in `Documents\Voiceover Studio`, separate from the
   `data/` folder the browser version uses.
-- For ElevenLabs, put a `.env` file (see `.env.example`) in `Documents\Voiceover Studio`.
+- For ElevenLabs, paste your API key under **Settings**. It is checked with ElevenLabs and saved in
+  `Documents\Voiceover Studio\.env` (a `.env` file placed there by hand works too, see `.env.example`).
 - `build.bat full` builds the old all-in-one folder (several GB) with the local engine inside.
 
 ### Installer
@@ -68,7 +69,7 @@ takes as "Out of date" until you regenerate.
 
 | | ElevenLabs (cloud) | Local (Chatterbox) |
 |---|---|---|
-| Setup | Copy `.env.example` to `.env`, add `ELEVENLABS_API_KEY`, restart | Nothing; model weights download on first use |
+| Setup | Paste your API key under **Settings** (or put `ELEVENLABS_API_KEY` in `.env`) | Nothing when run from source; one click in the desktop app. Model weights download on first use |
 | Cost | Paid plan (instant voice cloning is not on the free tier) | Free |
 | Speed | Seconds per paragraph | About 1.5s of compute per second of audio on an Arc B580 (a 10-minute video takes roughly 15 minutes); about 2x on CPU |
 | Privacy | Samples and script are sent to ElevenLabs | Nothing leaves the PC |

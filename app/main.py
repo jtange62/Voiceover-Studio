@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import export as exporter
-from . import addon, jobs, store
+from . import addon, config, jobs, store
 from .config import STATIC
 from .engines import ENGINES, EngineError
 
@@ -51,6 +51,43 @@ def install_local_engine():
         return addon.install()
     except RuntimeError as e:
         raise HTTPException(400, str(e))
+
+
+# ---------- settings ----------
+
+def _settings() -> dict:
+    key = config.env("ELEVENLABS_API_KEY")
+    # Never send the key back to the page: the last characters are enough to recognise it.
+    return {"elevenlabs": {"has_key": bool(key), "hint": key[-4:] if len(key) >= 12 else ""},
+            "file": str(config.ENV_FILE)}
+
+
+@app.get("/api/settings")
+def settings():
+    return _settings()
+
+
+class ApiKey(BaseModel):
+    key: str = Field(min_length=1, max_length=300)
+
+
+@app.put("/api/settings/elevenlabs-key")
+def set_elevenlabs_key(body: ApiKey):
+    key = body.key.strip()
+    if not key or any(c.isspace() for c in key):
+        raise HTTPException(400, "That does not look like an API key.")
+    try:
+        note = ENGINES["elevenlabs"].check_key(key)
+    except EngineError as e:
+        raise HTTPException(400, str(e))
+    config.save_env("ELEVENLABS_API_KEY", key)
+    return {**_settings(), "note": note}
+
+
+@app.delete("/api/settings/elevenlabs-key")
+def remove_elevenlabs_key():
+    config.save_env("ELEVENLABS_API_KEY", "")
+    return _settings()
 
 
 # ---------- voices ----------
