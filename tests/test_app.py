@@ -286,6 +286,139 @@ def test_linked_voice_missing_from_account_is_readable(client, cloud):
     assert client.get("/api/voices").json()[0]["elevenlabs_voice_id"] == "zed9"
 
 
+# ---------- offline engine as an add-on (the small desktop build has no PyTorch inside) ----------
+
+FAKE_WORKER = '''
+import json, sys
+import numpy as np, soundfile as sf
+for line in sys.stdin:
+    r = json.loads(line)
+    print("library chatter that must not be read as an answer", file=sys.stderr)
+    if "CRASH" in r["text"]:
+        sys.exit(3)
+    if "SHORT" in r["text"]:
+        print(json.dumps({"ok": False, "user": True, "error": "needs at least 6 seconds"}), flush=True)
+        continue
+    sf.write(r["out"], np.full(24000, 0.25, dtype="float32"), 24000, subtype="FLOAT")
+    print(json.dumps({"ok": True, "rate": 24000, "device": "cpu"}), flush=True)
+'''
+
+
+@pytest.fixture
+def addon_engine(tmp_path, monkeypatch):
+    """A local engine with no Chatterbox in this process and a stand-in add-on worker."""
+    import sys
+
+    from app import addon
+    from app.engines import local
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(FAKE_WORKER, encoding="utf-8")
+    monkeypatch.setenv("VOICEOVER_ADDON_DIR", str(tmp_path / "addon"))
+    monkeypatch.setattr(local, "WORKER", worker)
+    monkeypatch.setattr(local.LocalEngine, "_in_process", staticmethod(lambda: False))
+    monkeypatch.setattr(addon, "python", lambda: __import__("pathlib").Path(sys.executable))
+    monkeypatch.setattr(addon, "_job", {"state": "idle", "step": "", "detail": "", "error": "", "started": 0.0})
+    engine = local.LocalEngine()
+    yield engine
+    engine.stop()
+
+
+def test_local_engine_reports_addon_missing_then_ready(addon_engine, tmp_path):
+    from app import addon
+    from app.engines.base import EngineError
+
+    state = addon_engine.status()
+    assert state["available"] is False and state["addon"]["state"] == "absent"
+    (tmp_path / "ref.wav").write_bytes(wav_bytes(8))
+    with pytest.raises(EngineError, match="not installed"):
+        addon_engine.synthesize({}, tmp_path, "Hello.", {})
+
+    addon.home().mkdir(parents=True)
+    (addon.home() / "installed.json").write_text('{"variant": "cpu", "torch": "2.6.0+cpu"}', encoding="utf-8")
+    state = addon_engine.status()
+    assert state["available"] is True and state["addon"] == {"state": "ready", "variant": "cpu", "torch": "2.6.0+cpu"}
+
+
+def test_local_engine_talks_to_addon_worker(addon_engine, tmp_path):
+    from app import addon
+    from app.engines.base import EngineError
+
+    addon.home().mkdir(parents=True)
+    (addon.home() / "installed.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "ref.wav").write_bytes(wav_bytes(8))
+
+    data, rate = addon_engine.synthesize({}, tmp_path, "Hello “there”.", {"speed": 1.0})
+    assert rate == 24_000 and data.size == 24_000 and abs(float(data[100]) - 0.25) < 1e-6
+    first = addon_engine._proc
+    addon_engine.synthesize({}, tmp_path, "Again.", {})
+    assert addon_engine._proc is first  # one worker, kept warm between paragraphs
+    assert "cpu" in addon_engine.status()["detail"]
+
+    with pytest.raises(EngineError, match="6 seconds"):
+        addon_engine.synthesize({}, tmp_path, "SHORT", {})
+    with pytest.raises(EngineError, match="stopped unexpectedly"):
+        addon_engine.synthesize({}, tmp_path, "CRASH", {})
+    assert addon_engine.synthesize({}, tmp_path, "Recovered.", {})[1] == 24_000  # a new worker starts
+
+
+def test_addon_install_runs_steps_and_records_result(tmp_path, monkeypatch):
+    from app import addon
+
+    monkeypatch.setenv("VOICEOVER_ADDON_DIR", str(tmp_path / "addon"))
+    monkeypatch.setenv("LOCAL_TORCH", "cuda")
+    monkeypatch.setattr(addon, "uv", lambda: "uv")
+    monkeypatch.setattr(addon, "_job", {"state": "idle", "step": "", "detail": "", "error": "", "started": 0.0})
+    steps = []
+
+    def fake_run(step, command, env):
+        steps.append(command)
+        assert env["UV_CACHE_DIR"].startswith(str(tmp_path))
+        if command[1] == "venv":
+            addon.python().parent.mkdir(parents=True)
+            addon.python().write_bytes(b"")
+        return "2.6.0+cu124"
+
+    monkeypatch.setattr(addon, "_run", fake_run)
+    assert addon.install() == {"started": True}
+    for _ in range(100):
+        if addon.status()["state"] != "installing":
+            break
+        time.sleep(0.02)
+    assert addon.status() == {"state": "ready", "variant": "cuda", "torch": "2.6.0+cu124"}
+    assert "https://download.pytorch.org/whl/cu124" in steps[1]
+    assert "chatterbox-tts" in steps[2] and "-c" in steps[2]
+
+    # A failing step is reported, and the add-on is not marked installed.
+    (tmp_path / "addon" / "installed.json").unlink()
+    monkeypatch.setattr(addon, "_run", lambda *a: (_ for _ in ()).throw(RuntimeError("Downloading PyTorch failed: no network")))
+    addon.install()
+    for _ in range(100):
+        if addon.status()["state"] != "installing":
+            break
+        time.sleep(0.02)
+    assert addon.status() == {"state": "error", "error": "Downloading PyTorch failed: no network"}
+
+
+def test_install_endpoint_and_status(client, addon_engine, monkeypatch):
+    from app import addon
+    from app.engines import ENGINES
+
+    monkeypatch.setitem(ENGINES, "local", addon_engine)
+    monkeypatch.setattr(addon, "uv", lambda: "uv")
+    called = []
+    monkeypatch.setattr(addon, "_install", lambda: called.append(True))
+
+    local = next(e for e in client.get("/api/status").json()["engines"] if e["id"] == "local")
+    assert local["available"] is False and local["addon"] == {"state": "absent", "can_install": True}
+    assert client.post("/api/engines/local/install").json() == {"started": True}
+    for _ in range(100):
+        if called:
+            break
+        time.sleep(0.02)
+    assert called
+
+
 def test_stretch_changes_length_not_pitch():
     import numpy as np
 

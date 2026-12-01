@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import export as exporter
-from . import jobs, store
+from . import addon, jobs, store
 from .config import STATIC
 from .engines import ENGINES, EngineError
 
@@ -40,6 +40,17 @@ def _project_view(project: dict) -> dict:
 @app.get("/api/status")
 def status():
     return {"engines": [{"id": e.id, "label": e.label, **e.status()} for e in ENGINES.values()]}
+
+
+@app.post("/api/engines/local/install")
+def install_local_engine():
+    """Download the offline engine add-on in the background; progress shows up in /api/status."""
+    if ENGINES["local"].status()["available"]:
+        return {"started": False}
+    try:
+        return addon.install()
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
 
 
 # ---------- voices ----------
