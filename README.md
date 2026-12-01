@@ -33,6 +33,20 @@ dist\Voiceover Studio\Voiceover Studio.exe
 - For ElevenLabs, put a `.env` file (see `.env.example`) in `Documents\Voiceover Studio`.
 - `build.bat full` builds the old all-in-one folder (several GB) with the local engine inside.
 
+### Installer
+
+With [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed (`winget install JRSoftware.InnoSetup`),
+`build.bat` also produces `dist\VoiceoverStudio-Setup-<version>.exe` from `installer.iss`. The
+version comes from `pyproject.toml`.
+
+- It installs for the current user into `%LOCALAPPDATA%\Programs\Voiceover Studio` without asking for
+  administrator rights, and adds a Start menu shortcut. Running a newer installer upgrades in place.
+- Uninstalling asks whether to remove the offline engine too. Voices and projects in
+  `Documents\Voiceover Studio` are always kept. A silent uninstall removes the engine unless given
+  `/KEEPENGINE`.
+- The installer is not code-signed, so Windows SmartScreen warns on first run ("More info", then
+  "Run anyway").
+
 To run the same window from source without building: `uv run --extra local --extra desktop python -m app.desktop`.
 
 ## Workflow

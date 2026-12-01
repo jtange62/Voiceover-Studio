@@ -15,3 +15,16 @@ rem picks the build that matches the user's graphics card.
 uv export --frozen --extra local --no-dev --no-hashes --no-annotate --no-header --no-emit-project | findstr /v /b /c:"torch==" /c:"torchaudio==" > app\local-constraints.txt
 
 uv run --extra local --extra desktop pyinstaller desktop.spec --noconfirm
+if errorlevel 1 exit /b 1
+if "%VOICEOVER_BUNDLE%"=="full" exit /b 0
+
+rem The installer, if Inno Setup 6 is installed (https://jrsoftware.org/isinfo.php).
+set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if not exist "%ISCC%" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if not exist "%ISCC%" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
+if not exist "%ISCC%" (
+  echo Inno Setup 6 not found: built the app folder only, no installer.
+  exit /b 0
+)
+for /f "delims=" %%v in ('uv version --short') do set "APP_VERSION=%%v"
+"%ISCC%" /Qp /DAppVersion=%APP_VERSION% installer.iss
