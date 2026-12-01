@@ -9,6 +9,7 @@ from ..config import env
 from .base import Engine, EngineError
 
 API = "https://api.elevenlabs.io/v1"
+NO_KEY = "No ElevenLabs API key yet. Add one in Settings."
 
 
 def _detail(response: httpx.Response) -> str:
@@ -32,10 +33,10 @@ class ElevenLabsEngine(Engine):
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self._transport = transport
 
-    def _client(self) -> httpx.Client:
-        key = env("ELEVENLABS_API_KEY")
+    def _client(self, key: str = "") -> httpx.Client:
+        key = key or env("ELEVENLABS_API_KEY")
         if not key:
-            raise EngineError("No ElevenLabs API key. Add ELEVENLABS_API_KEY to the .env file and restart.")
+            raise EngineError(NO_KEY)
         return httpx.Client(
             base_url=API, headers={"xi-api-key": key}, timeout=180, transport=self._transport
         )
@@ -43,7 +44,29 @@ class ElevenLabsEngine(Engine):
     def status(self) -> dict:
         if env("ELEVENLABS_API_KEY"):
             return {"available": True, "detail": "API key found."}
-        return {"available": False, "detail": "Add ELEVENLABS_API_KEY to the .env file and restart."}
+        return {"available": False, "detail": NO_KEY}
+
+    def check_key(self, key: str) -> str:
+        """Ask ElevenLabs whether a key works. Returns a note for the user ("" if all is well);
+        raises EngineError if the key is rejected or ElevenLabs cannot be reached."""
+        try:
+            with self._client(key) as client:
+                r = client.get("/voices")
+        except httpx.HTTPError as e:
+            raise EngineError(f"Could not reach ElevenLabs to check the key: {e}") from e
+        if r.status_code < 400:
+            return ""
+        try:
+            detail = r.json().get("detail")
+            code = detail.get("status", "") if isinstance(detail, dict) else ""
+        except ValueError:
+            code = ""
+        if code == "missing_permissions":
+            # A real key that was created with restricted access.
+            return "Saved, but this key has restricted permissions, so some features may not work. " + _detail(r)
+        if r.status_code in (401, 403):
+            raise EngineError("ElevenLabs did not accept that key. Check that you copied all of it.")
+        raise EngineError(f"ElevenLabs error ({r.status_code}): {_detail(r)}")
 
     def list_voices(self) -> list[dict]:
         """Voices already in the ElevenLabs account: premade, library and ones cloned on their site."""

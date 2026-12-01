@@ -286,6 +286,56 @@ def test_linked_voice_missing_from_account_is_readable(client, cloud):
     assert client.get("/api/voices").json()[0]["elevenlabs_voice_id"] == "zed9"
 
 
+# ---------- ElevenLabs key set from inside the app ----------
+
+def test_api_key_is_checked_saved_and_removable(client, tmp_path, monkeypatch):
+    from app import config
+    from app.engines import ENGINES
+    from app.engines.elevenlabs import ElevenLabsEngine
+
+    env_file = tmp_path / "home" / ".env"
+    env_file.parent.mkdir()
+    env_file.write_text("ELEVENLABS_MODEL=eleven_multilingual_v2\n", encoding="utf-8")
+    monkeypatch.setattr(config, "ENV_FILE", env_file)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.headers["xi-api-key"]
+        if key == "good-key-1234567890":
+            return httpx.Response(200, json={"voices": []})
+        if key == "limited-key-1234567":
+            return httpx.Response(401, json={"detail": {"status": "missing_permissions", "message": "Missing voices_read."}})
+        return httpx.Response(401, json={"detail": {"status": "invalid_api_key", "message": "Invalid API key"}})
+
+    monkeypatch.setitem(ENGINES, "elevenlabs", ElevenLabsEngine(transport=httpx.MockTransport(handler)))
+    eleven = lambda: next(e for e in client.get("/api/status").json()["engines"] if e["id"] == "elevenlabs")
+
+    assert client.get("/api/settings").json()["elevenlabs"] == {"has_key": False, "hint": ""}
+    assert eleven()["available"] is False and "Settings" in eleven()["detail"]
+
+    # A rejected key is not saved.
+    r = client.put("/api/settings/elevenlabs-key", json={"key": "wrong-key-000000000"})
+    assert r.status_code == 400 and "did not accept" in r.json()["detail"]
+    assert "ELEVENLABS_API_KEY" not in env_file.read_text(encoding="utf-8")
+    assert client.put("/api/settings/elevenlabs-key", json={"key": "has a space"}).status_code == 400
+
+    # A good key works at once, survives a restart via the file, and is never sent back whole.
+    r = client.put("/api/settings/elevenlabs-key", json={"key": "  good-key-1234567890\n"})
+    assert r.status_code == 200 and r.json()["note"] == ""
+    assert r.json()["elevenlabs"] == {"has_key": True, "hint": "7890"} and "good-key" not in r.text
+    assert eleven()["available"] is True
+    saved = env_file.read_text(encoding="utf-8")
+    assert "ELEVENLABS_API_KEY=good-key-1234567890" in saved and "ELEVENLABS_MODEL=eleven_multilingual_v2" in saved
+
+    # A key with restricted permissions is real: saved, with a warning.
+    r = client.put("/api/settings/elevenlabs-key", json={"key": "limited-key-1234567"})
+    assert r.status_code == 200 and "restricted permissions" in r.json()["note"]
+
+    assert client.delete("/api/settings/elevenlabs-key").json()["elevenlabs"]["has_key"] is False
+    assert "ELEVENLABS_API_KEY" not in env_file.read_text(encoding="utf-8")
+    assert eleven()["available"] is False
+
+
 # ---------- offline engine as an add-on (the small desktop build has no PyTorch inside) ----------
 
 FAKE_WORKER = '''
